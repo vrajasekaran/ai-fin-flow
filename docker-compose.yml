@@ -1,0 +1,127 @@
+version: '3.8'
+
+services:
+  # Main FinFlow AI Agents API
+  finance-gpt-api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - ALPHA_VANTAGE_API_KEY=${ALPHA_VANTAGE_API_KEY}
+      - FRED_API_KEY=${FRED_API_KEY}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - SECRET_KEY=${SECRET_KEY}
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///./data/finance_gpt.db}
+      - CHROMA_PERSIST_DIRECTORY=${CHROMA_PERSIST_DIRECTORY:-./data/chroma}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - MLFLOW_TRACKING_URI=${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+      - ENABLE_OPENTELEMETRY=${ENABLE_OPENTELEMETRY:-true}
+      - OTEL_ENDPOINT=${OTEL_ENDPOINT:-http://jaeger:4317}
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./models:/app/models
+    depends_on:
+      - redis
+      - mlflow
+      - jaeger
+    networks:
+      - finance-gpt-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Redis for caching and session management
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - finance-gpt-network
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+
+  # MLflow for experiment tracking
+  mlflow:
+    image: python:3.11-slim
+    ports:
+      - "5000:5000"
+    environment:
+      - MLFLOW_TRACKING_URI=http://localhost:5000
+    volumes:
+      - mlflow_data:/mlflow
+    networks:
+      - finance-gpt-network
+    restart: unless-stopped
+    command: >
+      sh -c "pip install mlflow &&
+              mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri file:/mlflow"
+
+  # Jaeger for distributed tracing
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+      - "4318:4318"
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    networks:
+      - finance-gpt-network
+    restart: unless-stopped
+
+  # PostgreSQL for persistent data storage (optional)
+  postgres:
+    image: postgres:15-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_DB=finance_gpt
+      - POSTGRES_USER=finance_gpt_user
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-finance_gpt_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - finance-gpt-network
+    restart: unless-stopped
+    profiles:
+      - production
+
+  # Nginx for load balancing (optional)
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - finance-gpt-api
+    networks:
+      - finance-gpt-network
+    restart: unless-stopped
+    profiles:
+      - production
+
+volumes:
+  redis_data:
+    driver: local
+  mlflow_data:
+    driver: local
+  postgres_data:
+    driver: local
+
+networks:
+  finance-gpt-network:
+    driver: bridge 
